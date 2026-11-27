@@ -8,10 +8,12 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     APP_NAME: str = "Medical RAG Engine"
     DEBUG: bool = True
+    CORS_ORIGINS: list[str] = ["*"]
+    MAX_UPLOAD_MB: int = 50
 
     # Providers
-    LLM_PROVIDER: Literal["ollama", "openai", "vllm", "openai_compatible"] = "ollama"
-    EMBEDDING_PROVIDER: Literal["ollama", "openai", "vllm", "openai_compatible"] = "ollama"
+    LLM_PROVIDER: Literal["ollama", "openai", "vllm", "custom", "openai_compatible"] = "ollama"
+    EMBEDDING_PROVIDER: Literal["ollama", "openai", "vllm", "custom", "openai_compatible"] = "ollama"
 
     # Ollama (Local Development / Zero Token Cost)
     OLLAMA_BASE_URL: str = "http://192.168.3.4:11434"
@@ -35,7 +37,8 @@ class Settings(BaseSettings):
     CUSTOM_EMBED_MODEL: str = "bge-m3"
 
     # Vector Store
-    VECTOR_STORE_BACKEND: Literal["elasticsearch", "chroma"] = "elasticsearch"
+    VECTOR_STORE_BACKEND: Literal["elasticsearch", "sqlite", "memory"] = "elasticsearch"
+    SQLITE_DB_PATH: str = "./clinical_docs.db"
 
     # Elasticsearch (Local Docker or Production Cluster)
     ELASTICSEARCH_URL: str = "http://localhost:9200"

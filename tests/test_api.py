@@ -1,3 +1,4 @@
+from pathlib import Path
 import pytest
 from unittest.mock import patch, AsyncMock
 from httpx import AsyncClient, ASGITransport
@@ -54,3 +55,62 @@ async def test_query_endpoint_with_mocked_rag():
             assert len(data["sources"]) == 1
             assert data["sources"][0]["source"] == "PNO-001.pdf"
             assert data["sources"][0]["page"] == 1
+
+
+@pytest.mark.asyncio
+async def test_ingest_and_query_with_common_framework_in_memory(tmp_path: Path):
+    import pymupdf
+    from common_framework import (
+        ChatResponse,
+        InMemoryVectorStore,
+        MockEmbeddingProvider,
+        RAGEngine,
+    )
+
+    pdf_path = tmp_path / "pno_glucosa.pdf"
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_text((50, 72), "PNO-010: Valor critico de glucosa < 45 mg/dL. Notificar en 15 min.")
+    pdf.save(pdf_path)
+    pdf.close()
+
+    mock_llm = AsyncMock()
+    mock_llm.complete = AsyncMock(
+        return_value=ChatResponse(
+            content="Acción Inmediata: Notificar en menos de 15 minutos (< 45 mg/dL).",
+            model="mock-model",
+        )
+    )
+
+    engine = RAGEngine(
+        vector_store=InMemoryVectorStore(),
+        embedding_provider=MockEmbeddingProvider(dimension=64),
+        llm_client=mock_llm,
+    )
+
+    with patch("app.api.v1.rag.get_rag_engine", return_value=engine), patch(
+        "app.services.rag_engine.get_rag_engine", return_value=engine
+    ), patch(
+        "app.services.rag_engine._build_llm_client", return_value=(mock_llm, "mock-model", 0.0)
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with open(pdf_path, "rb") as f:
+                ingest_resp = await client.post(
+                    "/api/v1/rag/ingest",
+                    files={"file": ("pno_glucosa.pdf", f, "application/pdf")},
+                )
+            assert ingest_resp.status_code == 201
+            ingest_data = ingest_resp.json()
+            assert ingest_data["chunks_indexed"] >= 1
+            assert ingest_data["total_pages"] == 1
+
+            query_resp = await client.post(
+                "/api/v1/rag/query",
+                json={"question": "¿Cuál es el valor crítico de glucosa?"},
+            )
+            assert query_resp.status_code == 200
+            query_data = query_resp.json()
+            assert "15 minutos" in query_data["answer"]
+            assert len(query_data["sources"]) >= 1
+            assert query_data["sources"][0]["source"] == "pno_glucosa.pdf"
