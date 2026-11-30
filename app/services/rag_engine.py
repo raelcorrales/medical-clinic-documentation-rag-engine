@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import hashlib
+import re
+import xml.sax.saxutils
 from functools import lru_cache
 from pydantic import BaseModel, Field
 
 from common_framework import (
     BaseEmbeddingProvider,
     BaseLLMClient,
+    ChatMessage,
+    Document,
     EmbeddingFactory,
     LLMFactory,
     RAGEngine,
     RecursiveTextSplitter,
+    Role,
     Settings as FrameworkSettings,
 )
 from app.core.config import get_settings
+from app.services.privacy import redact_query
 from app.services.vector_store import get_vector_store
 
 
@@ -46,10 +53,14 @@ INSTRUCCIONES CLÍNICAS Y OPERATIVAS:
 5. NO supongas, NO inventes códigos ni acciones que no estén en el texto. Sé quirúrgico y preciso."""
 
 
+NOT_FOUND_MESSAGE = "La información solicitada no se encuentra disponible en la documentación provista."
+
+
 def _normalize_provider(provider: str) -> str:
     return "custom" if provider == "openai_compatible" else provider
 
 
+@lru_cache(maxsize=1)
 def _build_llm_client() -> tuple[BaseLLMClient, str, float]:
     cfg = get_settings()
     provider = _normalize_provider(cfg.LLM_PROVIDER)
@@ -100,6 +111,56 @@ def _build_embedding_provider() -> BaseEmbeddingProvider:
     raise ValueError(f"Proveedor de embeddings no soportado: {cfg.EMBEDDING_PROVIDER}")
 
 
+def embedding_fingerprint() -> str:
+    """Identifica el modelo de embeddings activo (proveedor + modelo) en un formato seguro para índices."""
+    cfg = get_settings()
+    provider = _normalize_provider(cfg.EMBEDDING_PROVIDER)
+    model = {
+        "ollama": cfg.OLLAMA_EMBED_MODEL,
+        "openai": cfg.OPENAI_EMBED_MODEL,
+    }.get(provider, cfg.CUSTOM_EMBED_MODEL)
+    return re.sub(r"[^a-z0-9]+", "-", f"{provider}-{model}".lower()).strip("-")
+
+
+def active_collection() -> str:
+    """Colección vectorial ligada al modelo de embeddings.
+
+    Vectores de modelos distintos nunca comparten colección: tras cambiar de modelo hay que
+    reingestar, y mientras tanto las consultas devuelven "sin evidencia" en vez de resultados erróneos.
+    """
+    return f"default_{embedding_fingerprint()}"
+
+
+def _stable_chunk_id(chunk: Document, index: int) -> str:
+    """ID determinista: reingestar el mismo documento sobrescribe los fragmentos en vez de duplicarlos."""
+    meta = chunk.metadata
+    raw = f"{meta.get('source')}|{meta.get('page')}|{index}|{chunk.content}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+async def index_chunks(chunks: list[Document]) -> list[str]:
+    """Genera embeddings e indexa los fragmentos en la colección del modelo activo."""
+    if not chunks:
+        return []
+    engine = get_rag_engine()
+    for i, chunk in enumerate(chunks):
+        chunk.id = _stable_chunk_id(chunk, i)
+        chunk.metadata["embedding_model"] = embedding_fingerprint()
+    embeddings = await engine.embedding_provider.embed_documents([c.content for c in chunks])
+    for chunk, emb in zip(chunks, embeddings):
+        chunk.embedding = emb
+    return await engine.vector_store.add_documents(chunks, collection=active_collection())
+
+
+def _format_context(results) -> str:
+    parts = ["<context>"]
+    for r in results:
+        doc_id = xml.sax.saxutils.escape(str(r.document.metadata.get("parent_id", r.document.id)))
+        parts.append(f'<document id="{doc_id}">\n{xml.sax.saxutils.escape(r.document.content)}\n</document>')
+    parts.append("</context>")
+    return "\n".join(parts)
+
+
 @lru_cache(maxsize=1)
 def get_rag_engine() -> RAGEngine:
     """Construye el RAGEngine compartido de ai-rag-common-framework."""
@@ -118,25 +179,31 @@ def get_rag_engine() -> RAGEngine:
 
 
 async def generate_rag_response(question: str, top_k: int | None = None) -> RAGResult:
-    """Ejecuta la cadena RAG completa de recuperación y generación asíncrona."""
+    """Recupera evidencia y genera la respuesta; sin evidencia suficiente no se invoca al LLM."""
     cfg = get_settings()
+    question = redact_query(question)
     _, model_name, temperature = _build_llm_client()
     engine = get_rag_engine()
 
-    res = await engine.query(
-        query=question,
-        top_k=top_k or cfg.TOP_K,
-        system_prompt=CLINICAL_RAG_PROMPT,
+    results = await engine.retrieve(question, top_k=top_k or cfg.TOP_K, collection=active_collection())
+    results = [r for r in results if r.score >= cfg.MIN_SCORE]
+    if not results:
+        return RAGResult(query=question, answer=NOT_FOUND_MESSAGE, sources=[])
+
+    llm_response = await engine.llm_client.complete(
+        messages=[
+            ChatMessage(role=Role.SYSTEM, content=CLINICAL_RAG_PROMPT),
+            ChatMessage(
+                role=Role.USER,
+                content=f"Context Information:\n{_format_context(results)}\n\nUser Question: {question}\n\nAnswer:",
+            ),
+        ],
         model=model_name,
         temperature=temperature,
     )
-
-    if not res.sources:
-        return RAGResult(
-            query=question,
-            answer="La información solicitada no se encuentra disponible en la documentación provista.",
-            sources=[],
-        )
+    answer = llm_response.content.strip()
+    if NOT_FOUND_MESSAGE in answer:
+        return RAGResult(query=question, answer=NOT_FOUND_MESSAGE, sources=[])
 
     sources = [
         SourceDocumentInfo(
@@ -144,6 +211,6 @@ async def generate_rag_response(question: str, top_k: int | None = None) -> RAGR
             page=int(item.document.metadata.get("page", 1)),
             snippet=item.document.content[:250] + ("..." if len(item.document.content) > 250 else ""),
         )
-        for item in res.sources
+        for item in results
     ]
-    return RAGResult(query=question, answer=res.answer.strip(), sources=sources)
+    return RAGResult(query=question, answer=answer, sources=sources)

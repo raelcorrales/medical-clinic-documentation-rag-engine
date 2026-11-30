@@ -24,7 +24,7 @@ class ElasticsearchVectorStore(BaseVectorStore):
         api_key: Optional[str] = None,
         username: Optional[str] = None,
         password: Optional[str] = None,
-        verify_certs: bool = False,
+        verify_certs: bool = True,
     ) -> None:
         try:
             from elasticsearch import AsyncElasticsearch
@@ -88,12 +88,21 @@ class ElasticsearchVectorStore(BaseVectorStore):
         return [{"term": {f"metadata.{k}.keyword" if isinstance(v, str) else f"metadata.{k}": v}} for k, v in filter_metadata.items()]
 
     @staticmethod
-    def _hits_to_results(hits: list[dict[str, Any]], collection: str) -> list[SearchResult]:
+    def _hits_to_results(hits: list[dict[str, Any]], collection: str, normalize: bool = False) -> list[SearchResult]:
+        """Convierte hits de ES a SearchResult (score validado en [0, 1]).
+
+        El _score de kNN coseno ya está en [0, 1]; el de BM25 no tiene tope, por lo que
+        con normalize=True se divide por el máximo de los hits.
+        """
+        raw = [float(hit.get("_score") or 0.0) for hit in hits]
+        top = max(raw, default=0.0)
         results: list[SearchResult] = []
-        for hit in hits:
+        for hit, score in zip(hits, raw):
+            if normalize:
+                score = score / top if top > 0 else 0.0
             src = hit.get("_source", {})
             doc = Document(id=hit["_id"], content=src.get("content", ""), metadata=src.get("metadata", {}))
-            results.append(SearchResult(document=doc, score=float(hit.get("_score", 0.0)), collection=collection))
+            results.append(SearchResult(document=doc, score=min(max(score, 0.0), 1.0), collection=collection))
         return results
 
     async def similarity_search(
@@ -137,7 +146,7 @@ class ElasticsearchVectorStore(BaseVectorStore):
         if filters:
             bm25_query["bool"]["filter"] = filters
         resp = await self._client.search(index=index_name, query=bm25_query, size=top_k * 2, _source=["content", "metadata"])
-        sparse_results = self._hits_to_results(resp.get("hits", {}).get("hits", []), collection)
+        sparse_results = self._hits_to_results(resp.get("hits", {}).get("hits", []), collection, normalize=True)
         return reciprocal_rank_fusion(dense_results, sparse_results, dense_weight=dense_weight, sparse_weight=sparse_weight, top_k=top_k)
 
     async def delete(self, document_ids: list[str], collection: str = "default") -> None:

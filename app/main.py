@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from common_framework import Settings as FrameworkSettings, create_app as create_framework_app
@@ -5,14 +6,18 @@ from app.api.v1.rag import router as rag_router
 from app.core.config import get_settings
 
 
+logger = logging.getLogger("medical_rag.app")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    print(f"🚀 Iniciando {settings.APP_NAME} en modo {settings.APP_ENV}")
-    print(f"📡 Vector Store: {settings.VECTOR_STORE_BACKEND} ({settings.ELASTICSEARCH_URL})")
-    print(f"🧠 LLM: {settings.LLM_PROVIDER} ({settings.OLLAMA_BASE_URL} - {settings.OLLAMA_MODEL})")
+    if settings.APP_ENV == "production" and not settings.API_KEY:
+        raise RuntimeError("API_KEY es obligatoria cuando APP_ENV=production.")
+    logger.info("Iniciando %s en modo %s", settings.APP_NAME, settings.APP_ENV)
+    logger.info("Vector Store: %s | LLM: %s | Embeddings: %s", settings.VECTOR_STORE_BACKEND, settings.LLM_PROVIDER, settings.EMBEDDING_PROVIDER)
     yield
-    print("🛑 Deteniendo servicios...")
+    logger.info("Deteniendo servicios...")
 
 
 def create_app() -> FastAPI:
@@ -34,8 +39,6 @@ def create_app() -> FastAPI:
         return {
             "status": "healthy",
             "app": settings.APP_NAME,
-            "vector_store": settings.VECTOR_STORE_BACKEND,
-            "llm_provider": settings.LLM_PROVIDER,
         }
 
     app.include_router(rag_router, prefix="/api/v1")

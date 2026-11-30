@@ -88,9 +88,7 @@ async def test_ingest_and_query_with_common_framework_in_memory(tmp_path: Path):
         llm_client=mock_llm,
     )
 
-    with patch("app.api.v1.rag.get_rag_engine", return_value=engine), patch(
-        "app.services.rag_engine.get_rag_engine", return_value=engine
-    ), patch(
+    with patch("app.services.rag_engine.get_rag_engine", return_value=engine), patch(
         "app.services.rag_engine._build_llm_client", return_value=(mock_llm, "mock-model", 0.0)
     ):
         transport = ASGITransport(app=app)

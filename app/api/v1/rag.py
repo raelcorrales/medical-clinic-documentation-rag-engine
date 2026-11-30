@@ -1,15 +1,16 @@
 import logging
 import tempfile
 from pathlib import Path
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
+from app.core.security import require_api_key, safe_filename
 from app.services.document_loader import chunk_documents, load_and_extract_text
-from app.services.rag_engine import RAGResult, generate_rag_response, get_rag_engine
+from app.services.rag_engine import RAGResult, generate_rag_response, index_chunks
 
 logger = logging.getLogger("medical_rag.api")
-router = APIRouter(prefix="/rag", tags=["RAG Medical Engine"])
+router = APIRouter(prefix="/rag", tags=["RAG Medical Engine"], dependencies=[Depends(require_api_key)])
 
 
 class IngestResponse(BaseModel):
@@ -49,7 +50,14 @@ async def ingest_document(file: UploadFile = File(...)):
             detail=f"El archivo excede el tamaño máximo permitido ({get_settings().MAX_UPLOAD_MB} MB).",
         )
 
-    suffix = Path(file.filename).suffix
+    if not raw_bytes.startswith(b"%PDF"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Solo se admiten archivos en formato PDF.",
+        )
+
+    filename = safe_filename(file.filename)
+    suffix = ".pdf"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
         tmp_path = Path(tmp_file.name)
         tmp_file.write(raw_bytes)
@@ -63,15 +71,11 @@ async def ingest_document(file: UploadFile = File(...)):
             )
 
         for doc in documents:
-            doc.metadata["source"] = file.filename
-            doc.metadata["file_path"] = file.filename
+            doc.metadata["source"] = filename
+            doc.metadata["file_path"] = filename
 
         chunks = chunk_documents(documents)
-        engine = get_rag_engine()
-        embeddings = await engine.embedding_provider.embed_documents([c.content for c in chunks])
-        for chunk, emb in zip(chunks, embeddings):
-            chunk.embedding = emb
-        added_ids = await engine.vector_store.add_documents(chunks)
+        added_ids = await index_chunks(chunks)
 
         total_pages = int(documents[-1].metadata.get("total_pages", len(documents)))
         return IngestResponse(

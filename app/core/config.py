@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import Literal
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,7 +9,9 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     APP_NAME: str = "Medical RAG Engine"
     DEBUG: bool = True
-    CORS_ORIGINS: list[str] = ["*"]
+    CORS_ORIGINS: list[str] = []
+    API_KEY: str | None = None  # Requerida en APP_ENV=production (cabecera X-API-Key)
+    PII_REDACTION_ENABLED: bool = True
     MAX_UPLOAD_MB: int = 50
 
     # Providers
@@ -46,12 +49,14 @@ class Settings(BaseSettings):
     ELASTICSEARCH_API_KEY: str | None = None
     ELASTICSEARCH_USERNAME: str | None = None
     ELASTICSEARCH_PASSWORD: str | None = None
-    ELASTICSEARCH_SSL_VERIFY: bool = False
+    ELASTICSEARCH_SSL_VERIFY: bool = True
 
     # RAG parameters
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200
     TOP_K: int = 4
+    # Umbral mínimo de score (0-1) para considerar un fragmento como evidencia. 0 = desactivado; calibrar con el corpus real.
+    MIN_SCORE: float = Field(default=0.0, ge=0.0, le=1.0)
 
     model_config = SettingsConfigDict(
         env_file=".env",
