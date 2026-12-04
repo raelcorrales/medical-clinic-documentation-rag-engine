@@ -1,53 +1,104 @@
 # Asynchronous Clinical / Medical Document RAG Engine
 
-An asynchronous Retrieval-Augmented Generation (RAG) system for querying normative clinical documentation (Standard Operating Procedures - SOPs, laboratory guidelines, and ISO 15189), ensuring strict adherence to context and complete source traceability.
+An asynchronous Retrieval-Augmented Generation (RAG) microservice for querying normative clinical documentation (Standard Operating Procedures — PNOs/SOPs, ISO 15189, and NOM guidelines), built on **[ai-rag-common-framework](https://pypi.org/project/ai-rag-common-framework/)** and **[rag-evaluation-framework](https://pypi.org/project/rag-evaluation-framework/)** with strict context grounding and source traceability.
 
 ---
 
 ## 🛠️ Tech Stack
 
-- **Web Framework:** [FastAPI](https://fastapi.tiangolo.com/) (Fully Asynchronous)
-- **Vector Database:** [Elasticsearch 8.15](https://www.elastic.co/) (Dense HNSW vector search running in Docker)
-- **LLM & Embedding Models:** [Ollama](https://ollama.com/) on local LAN (`nomic-embed-text` + `llama3.2`) with seamless fallback/extensibility to vLLM and OpenAI
-- **PDF Processing:** [PyMuPDF](https://pymupdf.readthedocs.io/)
-- **RAG Orchestration:** [LangChain](https://www.langchain.com/) (LCEL)
-- **Testing:** [pytest](https://docs.pytest.org/) with `pytest-asyncio`
+- **RAG & API Foundation:** [ai-rag-common-framework](https://pypi.org/project/ai-rag-common-framework/) (`RAGEngine`, `LLMFactory`, `EmbeddingFactory`, `RecursiveTextSplitter`, `SQLiteVectorStore`, `InMemoryVectorStore`, FastAPI `create_app`)
+- **Web Framework:** [FastAPI](https://fastapi.tiangolo.com/) (fully asynchronous, with `/health`, `/healthz`, `/readyz`, `/metrics`, and Swagger `/docs`)
+- **Vector Stores:**
+  - `elasticsearch` — [Elasticsearch 8.15](https://www.elastic.co/) (async HNSW dense + BM25 hybrid search via `ElasticsearchVectorStore`)
+  - `sqlite` — Embedded `SQLiteVectorStore` with FTS5 BM25 hybrid search (zero external daemons)
+  - `memory` — `InMemoryVectorStore` (testing / ephemeral runs)
+- **LLM & Embeddings:** [Ollama](https://ollama.com/) (`llama3.2` + `nomic-embed-text`), OpenAI, vLLM, or any OpenAI-compatible endpoint
+- **PDF Processing:** [PyMuPDF](https://pymupdf.readthedocs.io/) (`pymupdf`)
+- **Evaluation & Quality Gates:** [rag-evaluation-framework](https://pypi.org/project/rag-evaluation-framework/) (`GoldenDataset`, `Evaluator`, `QualityGate`, `evaluate_gates`)
+- **Testing:** [pytest](https://docs.pytest.org/) + `pytest-asyncio`
+
+---
+
+## 📁 Project Structure
+
+```text
+app/
+├── main.py                     # FastAPI app factory (common_framework.create_app + /health)
+├── core/
+│   └── config.py               # Pydantic Settings (LLM, embeddings, vector store, upload limits)
+├── api/v1/
+│   └── rag.py                  # POST /api/v1/rag/ingest & POST /api/v1/rag/query
+└── services/
+    ├── document_loader.py      # Async PyMuPDF extraction & RecursiveTextSplitter chunking
+    ├── vector_store.py         # ElasticsearchVectorStore, SQLiteVectorStore & InMemoryVectorStore
+    ├── rag_engine.py           # RAGEngine orchestration with CLINICAL_RAG_PROMPT
+    └── evaluator.py            # Clinical evaluation & QualityGate runner (rag-evaluation-framework)
+tests/
+├── test_api.py                 # Healthcheck, upload validation & end-to-end RAG API tests
+├── test_document_loader.py     # PDF extraction & chunk metadata preservation tests
+└── test_rag_evaluation.py      # GoldenDataset, metrics & QualityGate regression tests
+```
 
 ---
 
 ## 🚀 Quickstart
 
-### 1. Prerequisites
-- Docker Desktop running
-- Ollama server available at `http://192.168.3.4:11434` (or localhost) with `llama3.2` and `nomic-embed-text` models pulled
+### Prerequisites
+- An Ollama server (e.g. `http://localhost:11434` or LAN host) with `llama3.2` and `nomic-embed-text` pulled — or an OpenAI / vLLM API key.
 
-### 2. Start Elasticsearch
+### Option A: Docker Compose (Recommended)
+Starts both **Elasticsearch 8.15** and the **FastAPI service** on port `8000`:
+
 ```bash
-docker compose up -d
+docker compose up --build -d
 ```
 
-### 3. Activate Virtual Environment and Install Dependencies
+- Swagger UI: `http://localhost:8000/docs`
+- Health check: `http://localhost:8000/health`
+- Prometheus metrics: `http://localhost:8000/metrics`
+
+### Option B: Local Development (without Docker)
+You can run locally against Elasticsearch or with zero external daemons using `VECTOR_STORE_BACKEND=sqlite`:
+
 ```bash
 # On Windows:
 .\.venv\Scripts\activate
 pip install -r requirements.txt
+
+# Optional: copy and edit environment variables
+cp .env.example .env
+
+uvicorn app.main:app --reload --port 8000
 ```
 
-### 4. Run the API Server
-```bash
-.\.venv\Scripts\uvicorn app.main:app --reload --port 8000
-```
-- Interactive Swagger UI documentation: `http://localhost:8000/docs`
-- Health check: `http://localhost:8000/health`
+---
+
+## ⚙️ Key Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `VECTOR_STORE_BACKEND` | `elasticsearch` | `elasticsearch`, `sqlite`, or `memory` |
+| `ELASTICSEARCH_URL` | `http://localhost:9200` | Elasticsearch URL (auto-set to `http://elasticsearch:9200` in Docker Compose) |
+| `SQLITE_DB_PATH` | `./clinical_docs.db` | SQLite database path when `VECTOR_STORE_BACKEND=sqlite` |
+| `LLM_PROVIDER` | `ollama` | `ollama`, `openai`, `vllm`, `custom`, or `openai_compatible` |
+| `EMBEDDING_PROVIDER` | `ollama` | `ollama`, `openai`, `vllm`, `custom`, or `openai_compatible` |
+| `OLLAMA_BASE_URL` | `http://192.168.3.4:11434` | Ollama base URL (`http://host.docker.internal:11434` in Docker Compose) |
+| `MAX_UPLOAD_MB` | `50` | Maximum PDF upload size in MB |
+| `CORS_ORIGINS` | `["*"]` | Allowed CORS origins |
 
 ---
 
 ## 📡 API Endpoints
 
+### System & Observability
+- `GET /health` — Service health status (`status`, `app`, `vector_store`, `llm_provider`)
+- `GET /healthz` / `GET /readyz` — Liveness & readiness probes
+- `GET /metrics` — Prometheus metrics
+
 ### PDF Document Ingestion
 - **Route:** `POST /api/v1/rag/ingest`
-- **Body:** `multipart/form-data` with `file` field (.pdf)
-- **Response:**
+- **Body:** `multipart/form-data` with `file` (`.pdf`, max `MAX_UPLOAD_MB`)
+- **Response (`201 Created`):**
 ```json
 {
   "message": "Documento procesado e indexado exitosamente.",
@@ -59,14 +110,14 @@ pip install -r requirements.txt
 
 ### Clinical RAG Query
 - **Route:** `POST /api/v1/rag/query`
-- **Body:**
+- **Body:** `question` (3–4000 chars), `top_k` (optional, 1–20)
 ```json
 {
   "question": "What are the panic/critical values for serum potassium?",
   "top_k": 4
 }
 ```
-- **Response:**
+- **Response (`200 OK`):**
 ```json
 {
   "query": "What are the panic/critical values for serum potassium?",
@@ -83,8 +134,14 @@ pip install -r requirements.txt
 
 ---
 
+## 📊 Evaluation & Quality Gates
+
+[`app/services/evaluator.py`](app/services/evaluator.py) integrates `rag-evaluation-framework` to benchmark retrieval (`recall@k`, `precision@k`, `ndcg@k`, `mrr`) and generation (`faithfulness`, `answer_relevancy`) against `RAGEngine`, enforcing `QualityGate` thresholds via `evaluate_clinical_dataset()` and `make_framework_judge()`.
+
+---
+
 ## 🧪 Automated Testing
 
 ```bash
-.\.venv\Scripts\pytest -v
+python -m pytest -q
 ```
