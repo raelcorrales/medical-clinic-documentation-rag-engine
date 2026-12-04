@@ -1,5 +1,12 @@
 # Asynchronous Clinical / Medical Document RAG Engine
 
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![ai-rag-common-framework](https://img.shields.io/pypi/v/ai-rag-common-framework?label=ai-rag-common-framework&color=blueviolet)](https://pypi.org/project/ai-rag-common-framework/)
+[![rag-evaluation-framework](https://img.shields.io/pypi/v/rag-evaluation-framework?label=rag-evaluation-framework&color=orange)](https://pypi.org/project/rag-evaluation-framework/)
+[![Elasticsearch](https://img.shields.io/badge/Elasticsearch-8.15-005571.svg?logo=elasticsearch&logoColor=white)](https://www.elastic.co/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/)
+
 An asynchronous Retrieval-Augmented Generation (RAG) microservice for querying normative clinical documentation (Standard Operating Procedures — PNOs/SOPs, ISO 15189, and NOM guidelines), built on **[ai-rag-common-framework](https://pypi.org/project/ai-rag-common-framework/)** and **[rag-evaluation-framework](https://pypi.org/project/rag-evaluation-framework/)** with strict context grounding and source traceability.
 
 ---
